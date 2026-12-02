@@ -1,19 +1,24 @@
 import numpy as np
-from canvas import Canvas
+from canvas import Canvas, ORIENTATIONS, rotate_offset, summed_area
 from placedb import ClusterDB
 from place_modules import greedy_place, place
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
-import time
-import multiprocessing
 import os
 
-def get_conj_nets(net, net_bounds, indices):
-    for j in range(indices.shape[0]):
-        if net_bounds[net]['x_min'] < indices[j, 0] < net_bounds[net]['x_max']:
-            if net_bounds[net]['y_min'] < indices[j, 1] < net_bounds[net]['y_max']:
-                return net
-    return None
+def congestion_nets(net_bounds, rudy):
+    """Find nets with a high-RUDY cell strictly inside their bounding box."""
+    prefix = summed_area(rudy >= np.percentile(rudy, 98))
+    width, height = rudy.shape
+    result = set()
+    for net, bounds in net_bounds.items():
+        x0, x1 = max(0, bounds['x_min'] + 1), min(width, bounds['x_max'])
+        y0, y1 = max(0, bounds['y_min'] + 1), min(height, bounds['y_max'])
+        if x0 < x1 and y0 < y1:
+            if prefix[x1, y1] - prefix[x0, y1] - prefix[x1, y0] + prefix[x0, y0] > 0:
+                result.add(net)
+    return result
+
 
 class Solution:
     def __init__(self, chip:Canvas, w_r=0, w_o=0):
@@ -22,6 +27,9 @@ class Solution:
         self.rudy = chip.rudy
         self.net_bounds = chip.net_bounds
         self.ratio = chip.ratio
+        self.grid = chip.grid
+        self.track_rudy = chip.track_rudy
+        self.four_orientations = chip.four_orientations
         self.hpwl = chip.hpwl
         self.w_r = w_r
         self.w_o = w_o
@@ -30,18 +38,8 @@ class Solution:
         hpwl = np.zeros((len(placedb.id_to_cluster),), dtype=np.float32)
         rudy = np.zeros((len(placedb.id_to_cluster),), dtype=np.float32)
         overlap = np.zeros((len(placedb.id_to_cluster),), dtype=np.float32)
-        value = np.percentile(self.rudy, 98)
-        indices = np.argwhere(self.rudy >= value)
+        net_set = congestion_nets(self.net_bounds, self.rudy) if self.w_r else set()
 
-        st = time.time()
-        net_set = set()
-        with multiprocessing.Pool() as pool:
-            results = pool.starmap(get_conj_nets, [(net, self.net_bounds, indices) for net in self.net_bounds])
-        for result in results:
-            if result is not None:
-                net_set.add(result)
-
-        st = time.time()
         for i, c_id in enumerate(placedb.id_to_cluster):
             x, y = self.position[c_id]['x'], self.position[c_id]['y']
             size_x, size_y = self.position[c_id]['size_x'], self.position[c_id]['size_y']
@@ -49,14 +47,17 @@ class Solution:
             overlap[i] /= (size_x * size_y)
 
             net_cnt1, net_cnt2 = 0, 0
+            angle = self.position[c_id].get('angle', 0)
             for pin_id in placedb.cluster_info[c_id]['pins']:
                 if pin_id not in placedb.pin_info:
                     continue
-                for net_id in placedb.pin_info[pin_id]['nets']:
+                pin = placedb.pin_info[pin_id]
+                dx, dy = rotate_offset(pin['x'], pin['y'], angle)
+                for net_id in pin['nets']:
                     net_x = (self.net_bounds[net_id]['x_min'] + self.net_bounds[net_id]['x_max']) / 2
                     net_y = (self.net_bounds[net_id]['y_min'] + self.net_bounds[net_id]['y_max']) / 2
-                    pin_x = round((placedb.pin_info[pin_id]['x'] + size_x / 2 + x * self.ratio) / self.ratio)
-                    pin_y = round((placedb.pin_info[pin_id]['y'] + size_y / 2 + y * self.ratio) / self.ratio)
+                    pin_x = round((dx + size_x / 2 + x * self.ratio) / self.ratio)
+                    pin_y = round((dy + size_y / 2 + y * self.ratio) / self.ratio)
                     hpwl[i] += abs(pin_x - net_x) + abs(pin_y - net_y)
                     net_cnt1 += 1
 
@@ -89,7 +90,8 @@ class Solution:
         return c_idxs
     
     def adjust_position(self, placedb:ClusterDB, c_idxs):
-        chip = Canvas(placedb)
+        chip = Canvas(placedb, grid=self.grid, track_rudy=self.track_rudy,
+                      four_orientations=self.four_orientations)
         fixed_ids = list(set(placedb.id_to_cluster) - set(c_idxs))
         chip = place(chip, fixed_ids, self.position)
         chip = greedy_place(chip, c_idxs)
@@ -105,7 +107,8 @@ class Solution:
                     x, y = self.position[c_id]['x'], self.position[c_id]['y']
                     x = x * self.ratio
                     y = y * self.ratio
-                    fwrite.write('{}\t{}\t{}\t:\tN\n'.format(node_name, x, y))
+                    angle = ORIENTATIONS[self.position[c_id].get('angle', 0)]
+                    fwrite.write(f'{node_name}\t{x}\t{y}\t:\t{angle}\n')
     
     def plot_placement(self, replace_idxs=[]):
         fig1 = plt.figure()

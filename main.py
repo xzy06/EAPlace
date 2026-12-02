@@ -13,11 +13,14 @@ parser = argparse.ArgumentParser(description='hyperparameters')
 parser.add_argument('--seed', type=int, default=0)
 parser.add_argument('--init_iter', type=int, default=20)
 parser.add_argument('--max_iter', type=int, default=3000)
-parser.add_argument('--grid', type=int, default=224)
+parser.add_argument('--grid', type=int, default=160)
+parser.add_argument('--four_orientations', action='store_true', help='Jointly search position and N/W/S/E')
 parser.add_argument('--enable_log', type=bool, default=False)
 parser.add_argument('--benchmark', type=str, default='adaptec1')
 parser.add_argument('--N', type=int, help='population size', default = 5)
 parser.add_argument('--rudy_weight', type=float, default=0)
+parser.add_argument('--track_rudy', action='store_true',
+                    help='Record RUDY even when its scoring weight is zero')
 parser.add_argument('--overlap_weight', type=float, default=0)
 args = parser.parse_args()
 
@@ -43,7 +46,8 @@ class Log:
             string += ','
             string += " ".join(map(str, pop.metrics['hpwl']))
             string += ','
-            string += " ".join(map(str, pop.metrics['rudy']))
+            if pop.solutions[0].track_rudy:
+                string += " ".join(map(str, pop.metrics['rudy']))
             string += ','
             string += " ".join(map(str, pop.metrics['overlap']))
             string += '\n'
@@ -62,10 +66,13 @@ if __name__ == '__main__':
     del placedb
     log = Log(args.benchmark, args.enable_log)
     population = Population(args.N, args.rudy_weight, args.overlap_weight)
+    track_rudy = args.track_rudy or args.rudy_weight != 0
+    print(f"RUDY tracking: {'enabled' if track_rudy else 'disabled'}")
 
     t = time.time()
     for i in range(args.init_iter):
-        canvas = Canvas(placedb=clusterdb, grid=args.grid)
+        canvas = Canvas(placedb=clusterdb, grid=args.grid, track_rudy=track_rudy,
+                        four_orientations=args.four_orientations)
         greedy_place(canvas, clusterdb.id_to_cluster)
         solution = Solution(canvas)
         hpwl1, overlap1, rudy1 = solution.hpwl, solution.overlap.sum(), solution.rudy.max()
